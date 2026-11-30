@@ -53,7 +53,6 @@
 # ostalo
 frequencies_units.txt
 /queries/*
-/src/scratch.*
 /src/sde.r
 /src/03_phys/psd_files/*
 /src/TODO
@@ -83,3 +82,4 @@ uv.lock
 *.dat
 *.kra
 acf_osc_demo.*
+sf2.r

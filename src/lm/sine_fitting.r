@@ -17,6 +17,7 @@ run <- function(r) {
   # is linear in (a, b, c), so least squares gives the exact best sine at
   # that f. sqrt(a^2 + b^2) is the amplitude of that frequency
 
+  # Nyquist-
   # sampling: 1 frame = 0.1 ns  ->  Nyquist = 0.5 cycles/frame = 5 GHz
   fs <- seq(1 / n, 0.5, length.out = n / 2) # cycles/frame
 
