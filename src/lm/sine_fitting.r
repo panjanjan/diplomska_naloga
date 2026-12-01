@@ -98,3 +98,132 @@ for (i in 1:3) {
   )
 }
 dev.off()
+
+# ------ regresija ------------------------------------------------------------
+n <- nrow(d)
+x <- 1:n
+
+# sampling rate, 0.1 ns
+ts <- 0.1
+# Nyquist frequency, 1/2dt
+f_nyq <- 0.5
+f_nyq_ghz <- f_nyq / ts
+# smallest detectable frequency, 1 cycle / N frames
+f_max <- 1 / n
+
+# number of sample frequencies. equal to number of fourier bins
+# n_out <- n / 2
+n_out <- 3000
+
+fs <- seq(f_max, f_nyq, length.out = n_out) # cycles/frame
+
+scan_frq <- function(y) {
+  t(vapply(fs, \(f) {
+    s   <- sin(2 * pi * f * x)
+    co  <- cos(2 * pi * f * x)
+    fit <- lm(y ~ s + co)
+    cf  <- coef(fit)
+    c(
+      amp = sqrt(cf[["s"]]^2 + cf[["co"]]^2),
+      r2 = summary(fit)$r.squared,
+      phi = atan2(cf[["co"]], cf[["s"]]),
+      fstat = summary(fit)$fstatistic[1]
+    )
+  }, numeric(4)))
+}
+
+scans <- list(
+  R1 = scan_frq(d$R1),
+  R2 = scan_frq(d$R2),
+  R3 = scan_frq(d$R3)
+)
+
+head(scan_frq(d$R1), n = 5)
+
+# ----------------------
+
+fs_ghz <- fs / ts
+period_ns <- 1 / fs_ghz
+
+# TODO: ugotovi kako zdaj ocenit amplitude in R2
+
+# indeksi lokalnih maksimumov
+# preskoči robove
+local_maxima <- function(s) {
+  inner <- 2:(length(s) - 1)
+  peaks <- inner[s[inner] > s[inner - 1] & s[inner] > s[inner + 1]]
+  peaks[order(s[peaks], decreasing = TRUE)]
+}
+
+amp <- scans$R1[, "amp"]
+peaks <- local_maxima(amp)
+top <- head(peaks, 5)
+plot(amp[2:(length(amp)-1)], type="h", pch = 19, panel.first = grid())
+
+head(order(scans$R1[, "amp"], decreasing = TRUE))
+scans$R1[head(order(scans$R1[, "amp"], decreasing = TRUE)), ]
+scans$R1[top, ]
+
+min_r2 <- order(scans$R1[, "r2"], decreasing = FALSE)
+top_amp <- order(scans$R1[, "amp"], decreasing = TRUE)
+
+peaks_df <- list(
+  min_r2 = cbind(
+    freq_ghz = fs_ghz[min_r2] |> round(3),
+    period_ns = period_ns[min_r2] |> round(3),
+    amp = scans$R1[min_r2, "amp"] |> round(3),
+    r2 = scans$R1[min_r2, "r2"]
+  ),
+  top_amp = cbind(
+    freq_ghz = fs_ghz[top_amp] |> round(3),
+    period_ns = period_ns[top_amp] |> round(3),
+    amp = scans$R1[top_amp, "amp"] |> round(3),
+    r2 = scans$R1[top_amp, "r2"]
+  )
+)
+peaks_df$min_r2  |> head(n = 10)
+peaks_df$top_amp |> head(n = 10)
+
+# refine the dominant frequency with nls, starting from the scan result
+best <- peaks[1]
+fit <- nls(
+  y ~ a * sin(2 * pi * f * x + phi) + c,
+  data = data.frame(x = x, y = y),
+  start = list(
+    a = unname(scan_frq[best, "amp"]),
+    f = fs[best],
+    phi = unname(scan_frq[best, "phi"]),
+    c = mean(y)
+  )
+)
+print(summary(fit)$coefficients)
+
+par(mfrow = c(2, 1))
+plot(
+  freq_ghz[1:(top[length(top)]+10)],
+  amp[1:(top[length(top)]+10)],
+  panel.first = grid(),
+  type = "l",
+  lwd = 2,
+  xlab = "frekvenca (GHz)",
+  ylab = "amplituda (A)",
+  main = "Skeniranje frekvenc s prileganjem sinusov (prikaz najboljših 5)"
+)
+abline(v = freq_ghz[best], col = "red", lty = 2)
+points(freq_ghz[top], amp[top], pch = 19, col = "darkorange")
+
+plot(
+  x,
+  y,
+  type = "l",
+  panel.first = grid(),
+  xlab = "Frame",
+  ylab = "COM razdalja (A)",
+  # main = sprintf(
+  #   "Prileganje sinusa, f = %.3f GHz (T = %.2f ns)",
+  #   freq_ghz[best],
+  #   period_ns[best]
+  # )
+)
+# points(x, y, pch = 19, col = adjustcolor("darkorange", alpha.f = 0.5))
+lines(x, predict(fit), col = "darkorange", lwd = 2)
