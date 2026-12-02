@@ -146,6 +146,7 @@ fs_ghz <- fs / ts
 period_ns <- 1 / fs_ghz
 
 # TODO: ugotovi kako zdaj ocenit amplitude in R2
+plot(fs_ghz[1:100], scans$R1[1:100, "amp"], col = "red", type = "o")
 
 # indeksi lokalnih maksimumov
 # preskoči robove
@@ -200,8 +201,8 @@ print(summary(fit)$coefficients)
 
 par(mfrow = c(2, 1))
 plot(
-  freq_ghz[1:(top[length(top)]+10)],
-  amp[1:(top[length(top)]+10)],
+  fs_ghz[1:(top[length(top)]+50)],
+  amp[1:(top[length(top)]+50)],
   panel.first = grid(),
   type = "l",
   lwd = 2,
@@ -209,8 +210,72 @@ plot(
   ylab = "amplituda (A)",
   main = "Skeniranje frekvenc s prileganjem sinusov (prikaz najboljših 5)"
 )
-abline(v = freq_ghz[best], col = "red", lty = 2)
-points(freq_ghz[top], amp[top], pch = 19, col = "darkorange")
+abline(v = fs_ghz[peaks[1]], col = "red", lty = 2)
+points(fs_ghz[top], amp[top], pch = 19, col = "darkorange")
+lines(scans$R1[, "r2"], col = "blue")
+
+light_plot()
+plot(
+  fs_ghz[1:3000],
+  scale(amp[1:3000]),
+  type = "o",
+  lwd = 2,
+  panel.first = grid()
+)
+lines(
+  fs_ghz[1:3000], scale(scans$R1[1:3000, "r2"]),
+  type = "o", lwd = 2, col = "red"
+)
+legend(
+  x = "topleft",
+  legend = c("amp", "R2"),
+  lty = 1,
+  lwd = 2,
+  col = c("black", "red")
+)
+
+cor.test(
+  scans$R1[1:2900, "r2"], scans$R1[1:2900, "amp"],
+  alternative = "two.sided",
+  method = "pearson"
+)
+
+do.call(rbind, lapply(scans, \(r) {
+  result <- cor.test(
+    r[1:200, "r2"], r[1:200, "amp"],
+    alternative = "two.sided",
+    method = "pearson"
+  )
+  data.frame(pval = result$p.value, cor = result$estimate)
+}))
+
+do.call(rbind, lapply(scans, \(r) {
+  result <- cor.test(
+    r[1:2900, "r2"], r[1:2900, "amp"],
+    alternative = "two.sided",
+    method = "pearson"
+  )
+  data.frame(pval = result$p.value, cor = result$estimate)
+}))
+
+test_my_shit <- function(i) {
+  do.call(rbind, lapply(scans, \(r) {
+    result <- cor.test(
+    r[1:i, "r2"], r[1:i, "amp"],
+    alternative = "two.sided",
+    method = "pearson"
+    )
+    data.frame(pval = result$p.value, cor = result$estimate)
+  }))
+}
+
+test_my_shit(200)
+test_my_shit(2900)
+
+plot(
+  scans$R1[1:200, "r2"], scans$R1[1:200, "amp"],
+  type = "o", panel.first = grid(), lwd = 2, col = "red"
+)
 
 plot(
   x,
