@@ -121,3 +121,5 @@ plotseg <- function(d, ...) {
   points(x, d, col = pal, pch = 19)
   abline(h = mean(d), col = "black", lwd = 1.5, lty = 2)
 }
+
+scale_it <- \(v) (v - min(v)) / (max(v) - min(v))
