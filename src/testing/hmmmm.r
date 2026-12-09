@@ -6,26 +6,8 @@ d <- d[, -1]
 replicates <- names(d)
 str(d)
 
-plot(d$R3, type = "o", lwd = 2, pch = 19)
-x11()
-s <- acf(d$R3, plot = F, lag.max = 500)$acf
-s <- c(s, rep(0, length(d$R3) - length(s)))
-plot(s)
-plot(scale_it(d$R3), type = "o", pch = 19, lwd = 2, panel.first = grid())
-lines(scale_it(s), type = "o", pch = 19, lwd = 2, col = "red")
-
-
 n <- nrow(d)
-
 sampling_rate <- 0.1
-
-# par(mfrow = c(1,1))
-# l <- layout(mat = matrix(c(1, 2), nrow = 1), widths = c(8, 1))
-# par(mar = c(5, 6, 5, 1))
-# plot(d$R3, panel.first = grid(), type = "o", pch = 19, ylab = "razdalja (Å)", main = "1k5n_A R3", lwd = 2)
-# abline(h = mean(d$R3), col = "red", lwd = 2)
-# par(mar = c(5, 0, 5, 5))
-# boxplot(d$R3, yaxt = "no", frame = FALSE)
 
 sample_frequencies <- function(ts = 0.1, n_out = NA) {
   # ts - sampling rate
@@ -43,20 +25,24 @@ sample_frequencies <- function(ts = 0.1, n_out = NA) {
 
 scan_frq <- function(input_signal, sample_frq) {
   x <- 1:length(input_signal)
-  t(vapply(sample_frq, \(f) {
+  df <- data.frame(frq = sample_frq)
+
+  result <- lapply(df$frq, \(f) {
     s   <- sin(2 * pi * f * x)
     co  <- cos(2 * pi * f * x)
     fit <- lm(input_signal ~ s + co)
     cf  <- coef(fit)
     c(
+      r2 = summary(fit)$r.squared,
+      f = summary(fit)$fstatistic[1],
       amp = sqrt(cf[["s"]]^2 + cf[["co"]]^2),
       amp_sin = cf[["s"]],
       amp_cos = cf[["co"]],
-      r2 = summary(fit)$r.squared,
-      phi = atan2(cf[["co"]], cf[["s"]]),
-      fstat = summary(fit)$fstatistic[1]
+      phi = atan2(cf[["co"]], cf[["s"]])
     )
-  }, numeric(6)))
+  })
+
+  cbind(df, do.call(rbind, result))
 }
 
 local_maxima <- function(s) {
@@ -87,36 +73,27 @@ plot_peaks <- \(x, y, peaks, ...) {
 
   plot(
     x[inds], y[inds],
-    lwd = 2, type = "l", panel.first = grid(),
-    cex.axis = 1.4,
-    cex.lab = 1.4,
+    lwd = 2, type = "o", panel.first = grid(),
+    cex.axis = 1.4, cex.lab = 1.4, pch = 19,
     ...
   )
+  points(x[inds], y[inds], lwd = 5)
   # prvi lokalni maksimum označi s črto
   abline(v = x[top_peaks[1]], lty = 5)
-  # vse označi z rdečimi pikami + vrednostmi
-  points(
-    x[top_peaks], y[top_peaks],
-    col = "red", lwd = 25, pch = 19
-  )
-  text(
-    x[top_peaks],
-    y[top_peaks],
-    labels = y[top_peaks] |> round(2)
-  )
 }
 
-best_sinusoids <- function(y, peaks, sample_frq, n = 6) {
+best_sinusoids <- function(regression_res, input_signal, peaks, sample_frq, n = 6) {
+  x <- 1:length(input_signal)
   peak_sines <- 1:n |>
     lapply(\(i) {
-      amp_sin <- y[peaks[i], "amp_sin"]
-      amp_cos <- y[peaks[i], "amp_cos"]
-      phi <- y[peaks[i], "phi"]
+      amp_sin <- regression_res[peaks[i], "amp_sin"]
+      amp_cos <- regression_res[peaks[i], "amp_cos"]
+      phi <- regression_res[peaks[i], "phi"]
       frq <- sample_frq[peaks[i]]
       amp_sin * sin(2 * pi * frq * x) + amp_cos * cos(2 * pi * frq * x) + phi
     }) |>
       as.data.frame()
-  names(peak_sines) <- paste0("S", 1:6)
+  names(peak_sines) <- paste0("S", 1:n)
   peak_sines
 }
 
@@ -139,6 +116,68 @@ zeros <- function(x) which(diff(sign(x)) != 0)
 
 # ---------------------------------------------
 
+l <- layout(mat = matrix(c(1:6), byrow = TRUE, nrow = 3), widths = c(8, 1))
+for (i in 1:ncol(d)) {
+  par(mar = c(5, 6, 5, 1))
+  plot(d[, i], panel.first = grid(), type = "o", pch = 19, ylab = "razdalja (Å)", main = paste0("1k5n_A R", i), lwd = 2)
+  abline(h = mean(d[, i]), col = "red", lwd = 2)
+  par(mar = c(5, 0, 5, 5))
+  boxplot(d[, i], yaxt = "no", frame = FALSE)
+}
+
+sample_frq <- lapply(d, \(l) sample_frequencies(ts = sampling_rate, n_out = length(l) / 2))
+sample_frq_ghz <-  lapply(sample_frq, \(x) x / sampling_rate)
+period_ns <- lapply(sample_frq_ghz, \(x) 1 / x)
+
+scans <- lapply(replicates, \(r) scan_frq(d[, r], sample_frq[[r]]) |> as.matrix())
+names(scans) <- replicates
+
+peaks <- local_maxima(scans$R3[, "r2"])
+top <- head(peaks, n = 10)
+
+report_peaks(
+  peaks,
+  sample_frq$R3,
+  period_ns$R3,
+  scans$R3
+)
+
+dark_plot()
+plot_peaks(
+  sample_frq_ghz$R3,
+  scans$R3[, "r2"],
+  peaks,
+  ylab = "R2",
+  xlab = "frekvenca (GHz)",
+  main = "1k5n_A R3",
+  ylim = c(0, 1)
+)
+
+peak_sines <- best_sinusoids(
+  regression_res = scans$R3,
+  input_signal = d$R3,
+  peak = peaks,
+  sample_frq = sample_frq$R3,
+  n = 3
+)
+
+dark_plot()
+par(mfrow = c(3, 1))
+for (i in 1:3) {
+  plot_fitted_sin(
+    input_signal = d$R3,
+    sine = peak_sines[, i],
+    params = list(
+      "frq (GHz)" = sample_frq_ghz$R3[peaks[i]],
+      "period (ns)" = period_ns$R3[peaks[i]],
+      amp = scans$R3[peaks[i], "amp"],
+      R2 = scans$R3[peaks[i], "r2"]
+    )
+  )
+}
+
+# ---------------------------------------------
+
 # avtokorelacije razdalj, do polovice trajektorije za lag
 # odstrani vse pred prvo ničlo, kjer je vedno padec od korelacije 1
 acfs <- apply(d, 2, \(r) {
@@ -149,24 +188,7 @@ acfs <- apply(d, 2, \(r) {
 })
 
 # odstranjevanje linearnega trenda
-acfs_detr <- lapply(acfs, \(x) {
-  fit <- lm(x ~ seq_along(x))
-  resid(fit)
-})
-
-par(mfrow = c(3, 1))
-invisible(lapply(acfs_detr, \(l) {
-  plot(
-    l,
-    panel.first = grid(), type = "o",
-    pch = 19, lwd = 2, cex.lab = 1.4, cex.axis = 1.4,
-    ylab = "ACF"
-  )
-  abline(h = mean(l), col = "red", lwd = 2)
-}))
-
-# plot(acfs$R3$acf, type = "o", lwd = 3, panel.first = grid(), main = "1k5n_A R3", ylab = "ACF")
-# abline(h = 0, col = "red", lwd = 2)
+acfs_detr <- lapply(acfs, \(l) lm(l ~ seq_along(l)) |> resid())
 
 # vzorčne frekvence glede na velikost vektorja
 sample_frq <- lapply(acfs_detr, \(l) sample_frequencies(ts = sampling_rate, n_out = length(l) / 2))
@@ -183,41 +205,42 @@ peaks_r2 <- lapply(acf_reg, \(l) local_maxima(l[, "r2"]))
 
 # primerjava vrhov med amp in R2, očitna je korelacija
 par(mfrow = c(3, 1))
-invisible(lapply(c("R1", "R2", "R3"), \(r) {
+for (r in c("R1", "R2", "R3")) {
   plot(peaks_amp[[r]], lwd = 3, pch = 19, type = "o", panel.first = grid(),
        ylab = "lokalni maksimum", xlab = "", main = r)
   lines(peaks_r2[[r]], lwd = 3, pch = 19, type = "o", col = "red")
   legend(x = "topleft", legend = c("amp", "R2"), lwd = 3, col = c("black", "red"))
-}))
+}
 
 lapply(replicates, \(r) report_peaks(peaks_r2[[r]], sample_frq[[r]], period_ns[[r]], acf_reg[[r]]))
 
 dark_plot()
 par(mfrow = c(3, 2))
-invisible(lapply(c("R1", "R2", "R3"), \(r) {
-  plot_peaks(sample_frq_ghz[[r]], acf_reg[[r]][, "amp"], peaks_amp[[r]], col = "gray", ylab = "amplituda", xlab = "frekvenca (GHz)", main = paste("1k5n_A", r))
-  plot_peaks(sample_frq_ghz[[r]], acf_reg[[r]][, "r2"], peaks_r2[[r]], col = "gray", ylab = "R2", xlab = "frekvenca (GHz)", main = paste("1k5n_A", r))
-}))
-
-r <- "R2"
-Y_acf <- acfs_detr[[r]]
-Y_amp <- acf_reg[[r]][, "amp"]
-Y_r2 <- acf_reg[[r]][, "r2"]
-peaks <- peaks_r2[[r]]
-peak_sines <- best_sinusoids(Y, peaks, sample_frq[[r]])
-
-par(mfrow = c(3, 2))
-for (i in 1:6) {
-  params <- list(
-    frq_ghz = sample_frq[[r]][peaks[i]],
-    period_ns = period_ns[[r]][peaks[i]],
-    amp = Y[peaks[i], "amp"],
-    R2 = Y[peaks[i], "r2"]
-  )
-  plot_fitted_sin(Y_acf, peak_sines[, i], params)
+for (r in c("R1", "R2", "R3")) {
+  plot_peaks(sample_frq_ghz[[r]], acf_reg[[r]][, "amp"], peaks_amp[[r]], ylab = "amplituda", xlab = "frekvenca (GHz)", main = paste("1k5n_A", r), ylim = c(0, 1))
+  plot_peaks(sample_frq_ghz[[r]], acf_reg[[r]][, "r2"], peaks_r2[[r]], ylab = "R2", xlab = "frekvenca (GHz)", main = paste("1k5n_A", r), ylim = c(0, 1))
 }
 
-par(mfrow = c(3,1))
-plot(d$R1, type = "o", pch = 19, lwd = 2)
-plot(d$R2, type = "o", pch = 19, lwd = 2)
-plot(d$R3, type = "o", pch = 19, lwd = 2)
+dark_plot()
+par(mfrow = c(3, 3))
+for (i in 1:3) {
+  for (r in paste0("R", 1:3)) {
+    peak_sines <- best_sinusoids(
+      regression_res = acf_reg[[r]],
+      input_signal = acfs_detr[[r]],
+      peak = peaks_r2[[r]],
+      sample_frq = sample_frq[[r]],
+      n = 3
+    )
+    plot_fitted_sin(
+      input_signal = acfs_detr[[r]],
+      sine = peak_sines[, i],
+      params = list(
+        "frq (GHz)" = sample_frq_ghz[[r]][peaks_r2[[r]][i]],
+        "period (ns)" = period_ns[[r]][peaks_r2[[r]][i]],
+        amp = acf_reg[[r]][peaks_r2[[r]][i], "amp"],
+        R2 = acf_reg[[r]][peaks_r2[[r]][i], "r2"]
+      )
+    )
+  }
+}
