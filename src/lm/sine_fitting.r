@@ -1,152 +1,125 @@
+#!/bin/Rscript
+
+library(parallel)
+library(magrittr)
+
 source(here::here("src", "utils.r"))
 
-d <- list.files(paths$dist, "1k5n_A_backbone_dist.csv", full.names = TRUE) |>
-  read.csv()
-d <- d[, -1]
-str(d)
+# ------------------------------------------------------------------------------
+# število jeder za paralelizacijo
+n_cores <- min(detectCores() - 1, 8)
 
-n <- nrow(d)
-x <- 1:n
+sampling_rate <- 0.1
+replicates <- paste0("R", 1:3)
 
-# sampling rate, 0.1 ns
-ts <- 0.1
-# Nyquist frequency, 1/2dt
-f_nyq <- 0.5
-f_nyq_ghz <- f_nyq / ts
-# smallest detectable frequency, 1 cycle / N frames
-f_max <- 1 / n
+data  <- list.files(path = paths$dist, pattern = "backbone", full.names = TRUE)
+proteins <- basename(data) |> sapply(sub, pattern = "_backbone_dist.csv", replacement = "")
 
-# number of sample frequencies. equal to number of fourier bins
-# n_out <- n / 2
-n_out <- 3000
+out <- "lin_reg_acf.csv"
+csv <- here::here("outputs", out)
 
-fs <- seq(f_max, f_nyq, length.out = n_out) # cycles/frame
-fs_ghz <- fs / ts
-period_ns <- 1 / fs_ghz
+# -----------------------------------------------------------------------------
+sample_frequencies <- function(ts = 0.1, n_out = NA) {
+  # ts - sampling rate
+  # Nyquist frequency, 1/2dt
+  f_nyq <- 0.5
+  f_nyq_ghz <- f_nyq / ts
+  # smallest detectable frequency, 1 cycle / N frames
+  # NOTE: n je trenutno nastavljen na dolžino trajektorij, ne dolžine ACF vektorjev
+  # rabim se spomnit nekaj drugega(?)
+  f_max <- 1 / 1001
 
-# izvede linearno regresijo, vrne vektor s parametri
-scan_frq <- function(y) {
-  t(vapply(fs, \(f) {
+  # number of sample frequencies. equal to number of fourier bins
+  # n_out <- n / 2
+  if (is.na(n_out)) { n_out <- 3000 }
+  seq(f_max, f_nyq, length.out = n_out) # cycles/frame
+}
+
+scan_frq <- function(input_signal, sample_frq) {
+  x <- 1:length(input_signal)
+  df <- data.frame(frq = sample_frq)
+
+  lapply(df$frq, \(f) {
     s   <- sin(2 * pi * f * x)
     co  <- cos(2 * pi * f * x)
-    fit <- lm(y ~ s + co)
+    fit <- lm(input_signal ~ s + co)
     cf  <- coef(fit)
     c(
+      r2 = summary(fit)$r.squared,
+      f = summary(fit)$fstatistic[1],
       amp = sqrt(cf[["s"]]^2 + cf[["co"]]^2),
       amp_sin = cf[["s"]],
       amp_cos = cf[["co"]],
-      r2 = summary(fit)$r.squared,
-      phi = atan2(cf[["co"]], cf[["s"]]),
-      fstat = summary(fit)$fstatistic[1]
+      phi = atan2(cf[["co"]], cf[["s"]])
     )
-  }, numeric(6)))
+  }) %>%
+    do.call(rbind, .) %>%
+    cbind(df, .)
 }
 
-# vrne urejen vektor indeksov lokalnih maksimumov vektorja s
 local_maxima <- function(s) {
+  # vključi najnižjo frekvenco
+  s <- c(0, s)
   inner <- 2:(length(s) - 1)
   peaks <- inner[s[inner] > s[inner - 1] & s[inner] > s[inner + 1]]
-  peaks[order(s[peaks], decreasing = TRUE)]
+  inds <- peaks[order(s[peaks], decreasing = TRUE)]
+  # map nazaj na indekse od originalnega s
+  inds - 1
 }
 
-r <- scan_frq(d$R3)
-peaks <- local_maxima(r[, "amp"])
-top <- head(peaks, n = 10)
+zeros <- function(x) which(diff(sign(x)) != 0)
 
-# top frekvence in njihovi parametri
-cbind(
-  frq = fs[top],
-  period_ns = period_ns[top],
-  amp = r[top, "amp"],
-  R2 = r[top, "r2"]
-) |> head()
+# -----------------------------------------------------------------------------
+# :Nxdata.frame(protein, replicate, frq, r2, f.value, amp, amp_sin, amp_cos, phi)
+run <- function(protein) {
+  cat(protein, "\n")
 
-inds <- 1:(max(top) + 10)
-light_plot()
-par(mfrow=c(1,1))
-# prikaz najboljših amplitud-frekvenc
-plot(
-  fs_ghz[inds],
-  r[inds, "amp"],
-  type = "l",
-  lwd = 3,
-  main = "top 10 amplitud"
-)
-abline(v = fs_ghz[top], lty = 5, col = "#505050")
-abline(h = r[top, "amp"], lty = 5, col = "#505050")
-points(fs_ghz[top], r[top, "amp"], col = "red", pch = 19, lwd = 8)
+  d <- grep(protein, data, value = TRUE) |> read.csv()
+  d <- d[, -1]
+  n <- nrow(d)
 
-# prikaz najboljših amplitud-period
-plot(
-  period_ns[inds],
-  r[inds, "amp"],
-  type = "l",
-  lwd = 5,
-  main = "top 10 amplitud"
-)
-abline(v = period_ns[top], lty = 5, col = "#505050")
-abline(h = r[top, "amp"], lty = 5, col =  "#505050")
-points(period_ns[top], r[top, "amp"], col = "red", pch = 19, lwd = 8)
+  # avtokorelacije razdalj. Odstrani vse pred prvo ničlo, kjer se pri vseh
+  # pojavi strm padec. odstrani linearni trend
+  acfs <- apply(d, 2, \(r) {
+    a <- acf(r, plot = FALSE, lag.max = n / 2)
+    a <- a$acf
+    z <- zeros(a)[1]
+    a <- a[z:length(a)]
+    lm(a ~ seq_along(a)) |>
+      resid()
+  })
 
-# prikaz razpona najboljših frekvenc in period
-par(mfrow = c(1, 2))
-plot(
-  fs_ghz,
-  period_ns,
-  type = "o",
-  pch = 19,
-  col = "red",
-)
-abline(h = c(period_ns[min(top)], period_ns[max(top)]), lty = 5)
-abline(v = fs_ghz[top], lty = 5)
-plot(
-  fs_ghz[(max(min(top) - 10, 1)):(top[length(top)] + 10)],
-  period_ns[(max(min(top) - 10, 1)):(top[length(top)] + 10)],
-  type = "o",
-  pch = 19,
-  col = "red",
-)
-abline(h = c(period_ns[min(top)], period_ns[max(top)]), lty = 5)
-abline(v = fs_ghz[top], lty = 5)
+  # vzorčne frekvence glede na velikost vektorja
+  sample_frq <- lapply(acfs, \(l) sample_frequencies(ts = sampling_rate, n_out = length(l) / 2))
+  sample_frq_ghz <-  lapply(sample_frq, \(x) x / sampling_rate)
+  period_ns <- lapply(sample_frq_ghz, \(x) 1 / x)
 
-# prikaz prileganja najboljših 6 frekvenc na vhodni signal + parametri
-peak_sines <- 1:6 |>
-  lapply(\(i) {
-    amp_sin <- r[peaks[i], "amp_sin"]
-    amp_cos <- r[peaks[i], "amp_cos"]
-    phi <- r[peaks[i], "phi"]
-    frq <- fs[peaks[i]]
-    amp_sin * sin(2 * pi * frq * x) + amp_cos * cos(2 * pi * frq * x) + phi
-  }) |>
-    as.data.frame()
-names(peak_sines) <- paste0("S", 1:6)
-str(peak_sines)
+  # linearna regresija vzorčnih frekvenc
+  acf_reg <- lapply(replicates, \(r) scan_frq(acfs[[r]], sample_frq[[r]]))
+  names(acf_reg) <- replicates
 
-par(mfrow = c(2, 3))
-for (i in 1:6) {
-  params <- list(
-    frq_ghz = fs[peaks[i]],
-    period_ns = period_ns[peaks[i]],
-    amp = r[peaks[i], "amp"],
-    R2 = r[peaks[i], "r2"]
-  )
-  plot(
-    d$R3 - mean(d$R3),
-    type = "l",
-    pch = 19,
-    lwd = 2,
-    col = "#d0d0d0",
-    main = paste(
-      names(params),
-      sapply(params, round, digits = 3),
-      sep = " = ",
-      collapse = " | "
+  # lokalni maksimumi r2
+  peaks_r2 <- lapply(acf_reg, \(l) local_maxima(l[, "r2"]))
+
+  # shrani samo dobre frekvence
+  lapply(replicates, \(r) {
+    inds <- acf_reg[[r]][peaks_r2[[r]], "r2"] >= 0.9
+    valid_peaks <- peaks_r2[[r]][inds]
+    rows <- acf_reg[[r]][valid_peaks, ]
+    periods <- period_ns[[r]][valid_peaks]
+
+    data.frame(
+      protein = rep(protein, nrow(rows)),
+      replicate = rep(r, nrow(rows)),
+      period_ns = periods,
+      rows
     )
-  )
-  abline(h = 0)
-  lines(
-    peak_sines[, i] - mean(peak_sines[, i]),
-    col = "red",
-    lwd = 3
-  )
+  }) %>%
+    do.call(rbind, .)
 }
+
+# -----------------------------------------------------------------------------
+proteins %>%
+  mclapply(run, mc.cores = n_cores) %>%
+  do.call(rbind, .) %>%
+  write.csv(., csv, quote = FALSE, row.names = FALSE)
